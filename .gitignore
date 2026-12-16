@@ -1,0 +1,19 @@
+# Dependencies & build artifacts
+node_modules/
+dist/
+release-native/
+
+# .NET build & local NuGet cache
+native/bin/
+native/obj/
+native/packages/
+*.log
+*.pdb
+
+# Local secrets / vaults / OS files
+*.rmpvault
+vault.enc.json
+vault.key
+.env
+.DS_Store
+Thumbs.db

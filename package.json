@@ -1,0 +1,29 @@
+{
+  "name": "romulti-pro-open",
+  "version": "3.0.0",
+  "description": "Open, bug-free rebuild of RoMulti Pro — Native x64 (.NET 8 + WebView2) Multi-Account Roblox Launcher, Live Screens, Eco Modes, 24/7 AFK Guard, Multi-Proxy Bridge & Remote Control",
+  "author": "RoMulti Pro Open",
+  "license": "MIT",
+  "scripts": {
+    "dev": "vite",
+    "build:renderer": "vite build",
+    "build:native": "npm run build:renderer && dotnet build native/RoMultiPro.csproj -c Release -o release-native --source native/packages",
+    "build": "npm run build:native",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "lucide-react": "^0.468.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  },
+  "devDependencies": {
+    "@types/node": "^20.17.10",
+    "@types/react": "^18.3.12",
+    "@types/react-dom": "^18.3.1",
+    "@vitejs/plugin-react": "^4.3.4",
+    "typescript": "^5.7.2",
+    "vite": "^6.0.3",
+    "vitest": "^2.1.8"
+  }
+}
