@@ -246,4 +246,25 @@ public sealed class LauncherService
         OnAccountsUpdated?.Invoke();
         return closed;
     }
+
+    public bool CloseSingle(string? accountId, int? pid)
+    {
+        var acc = !string.IsNullOrEmpty(accountId) ? _vault.GetAccountById(accountId) : null;
+        int? targetPid = pid is > 0 ? pid : acc?.Pid;
+        if (!targetPid.HasValue) return false;
+
+        bool ok = _native.CloseProcessByPid(targetPid.Value, _logger);
+        if (acc == null)
+            acc = _vault.GetAccounts().FirstOrDefault(a => a.Pid == targetPid.Value);
+
+        if (acc != null)
+        {
+            acc.Presence = "offline";
+            acc.Pid = null;
+            acc.Sleeping = false;
+            _vault.UpsertAccount(acc);
+            OnAccountsUpdated?.Invoke();
+        }
+        return ok;
+    }
 }

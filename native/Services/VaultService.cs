@@ -46,9 +46,11 @@ public sealed class VaultService
     private readonly object _lock = new();
     private VaultPayload _payload = new();
 
-    public VaultService()
+    private const int MaxBackups = 7;
+
+    public VaultService(string? dataDir = null)
     {
-        _dataDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "RoMultiProOpen");
+        _dataDir = dataDir ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "RoMultiProOpen");
         Directory.CreateDirectory(_dataDir);
         _vaultPath = Path.Combine(_dataDir, "vault.enc.json");
         _keyPath = Path.Combine(_dataDir, "vault.key");
@@ -68,50 +70,84 @@ public sealed class VaultService
         return key;
     }
 
+    private string BackupDir => Path.Combine(_dataDir, "backups");
+
+    private IEnumerable<string> BackupsNewestFirst() => Directory.Exists(BackupDir)
+        ? Directory.GetFiles(BackupDir, "vault-*.enc.json").OrderByDescending(f => f, StringComparer.Ordinal)
+        : Enumerable.Empty<string>();
+
+    // One copy of the vault per day; only called while the file on disk is known to be readable
+    private void BackupDaily()
+    {
+        try
+        {
+            if (!File.Exists(_vaultPath)) return;
+            var target = Path.Combine(BackupDir, $"vault-{DateTime.Now:yyyyMMdd}.enc.json");
+            if (File.Exists(target)) return;
+            Directory.CreateDirectory(BackupDir);
+            File.Copy(_vaultPath, target);
+            foreach (var old in BackupsNewestFirst().Skip(MaxBackups)) File.Delete(old);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // A failed backup must not block saving
+        }
+    }
+
+    private VaultPayload? TryRead(string path)
+    {
+        try
+        {
+            var env = JsonSerializer.Deserialize<EncryptedFileEnvelope>(File.ReadAllText(path, Encoding.UTF8), JsonOpts);
+            if (env == null || string.IsNullOrEmpty(env.Data)) return null;
+            var cipher = Convert.FromBase64String(env.Data);
+            var plain = new byte[cipher.Length];
+            using var aes = new AesGcm(_masterKey, 16);
+            aes.Decrypt(Convert.FromBase64String(env.Iv), cipher, Convert.FromBase64String(env.Tag), plain);
+            var p = JsonSerializer.Deserialize<VaultPayload>(Encoding.UTF8.GetString(plain), JsonOpts);
+            if (p == null) return null;
+            p.Settings ??= new AppSettings();
+            p.Settings.Eco ??= new EcoSettings();
+            p.Settings.AfkGuard ??= new AfkGuardSettings();
+            p.Settings.Automation ??= new AutomationSettings();
+            p.Settings.Remote ??= new RemoteSettings();
+            p.Settings.CustomClients ??= new List<RobloxClientInfo>();
+            p.Accounts ??= new List<RobloxAccount>();
+            p.Proxies ??= new List<ProxyEndpoint>();
+            return p;
+        }
+        catch (Exception ex) when (ex is JsonException or FormatException or CryptographicException or ArgumentException)
+        {
+            return null;
+        }
+    }
+
     private void Load()
     {
         lock (_lock)
         {
-            if (!File.Exists(_vaultPath))
+            if (File.Exists(_vaultPath))
             {
-                _payload = new VaultPayload();
-                Save();
-                return;
-            }
-            try
-            {
-                var env = JsonSerializer.Deserialize<EncryptedFileEnvelope>(File.ReadAllText(_vaultPath, Encoding.UTF8), JsonOpts);
-                if (env != null && !string.IsNullOrEmpty(env.Data))
+                var current = TryRead(_vaultPath);
+                if (current != null)
                 {
-                    var iv = Convert.FromBase64String(env.Iv);
-                    var tag = Convert.FromBase64String(env.Tag);
-                    var cipher = Convert.FromBase64String(env.Data);
-                    var plain = new byte[cipher.Length];
-                    using var aes = new AesGcm(_masterKey, 16);
-                    aes.Decrypt(iv, cipher, tag, plain);
-                    var json = Encoding.UTF8.GetString(plain);
-                    _payload = JsonSerializer.Deserialize<VaultPayload>(json, JsonOpts) ?? new VaultPayload();
-                    _payload.Settings ??= new AppSettings();
-                    _payload.Settings.Eco ??= new EcoSettings();
-                    _payload.Settings.AfkGuard ??= new AfkGuardSettings();
-                    _payload.Settings.Automation ??= new AutomationSettings();
-                    _payload.Settings.Remote ??= new RemoteSettings();
-                    _payload.Settings.CustomClients ??= new List<RobloxClientInfo>();
-                    _payload.Accounts ??= new List<RobloxAccount>();
-                    _payload.Proxies ??= new List<ProxyEndpoint>();
+                    _payload = current;
+                    BackupDaily();
+                    return;
                 }
+                // Keep the unreadable file for manual recovery before anything overwrites it
+                File.Copy(_vaultPath, $"{_vaultPath}.corrupt-{DateTime.Now:yyyyMMdd-HHmmssfff}");
             }
-            catch
-            {
-                _payload = new VaultPayload();
-            }
+            _payload = BackupsNewestFirst().Select(TryRead).FirstOrDefault(x => x != null) ?? new VaultPayload();
+            Save(backup: false);
         }
     }
 
-    public void Save()
+    public void Save(bool backup = true)
     {
         lock (_lock)
         {
+            if (backup) BackupDaily();
             var plain = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(_payload, JsonOpts));
             var iv = RandomNumberGenerator.GetBytes(12);
             var cipher = new byte[plain.Length];
@@ -125,7 +161,10 @@ public sealed class VaultService
                 Tag = Convert.ToBase64String(tag),
                 Data = Convert.ToBase64String(cipher)
             };
-            File.WriteAllText(_vaultPath, JsonSerializer.Serialize(env, JsonOpts), Encoding.UTF8);
+            // Write to a temp file first so a crash mid-write cannot truncate the vault
+            var tmp = _vaultPath + ".tmp";
+            File.WriteAllText(tmp, JsonSerializer.Serialize(env, JsonOpts), Encoding.UTF8);
+            File.Move(tmp, _vaultPath, overwrite: true);
         }
     }
 
@@ -144,7 +183,26 @@ public sealed class VaultService
         lock (_lock)
         {
             var idx = _payload.Accounts.FindIndex(a => a.Id == acc.Id || (acc.UserId > 0 && a.UserId == acc.UserId));
-            if (idx >= 0) _payload.Accounts[idx] = acc;
+            if (idx >= 0)
+            {
+                // Re-login / re-import of a known user: keep its ID and per-account settings
+                var old = _payload.Accounts[idx];
+                if (old.Id != acc.Id)
+                {
+                    acc.Id = old.Id;
+                    acc.AddedAt = old.AddedAt;
+                    acc.Notes ??= old.Notes;
+                    acc.ProxyId ??= old.ProxyId;
+                    acc.CustomClientId ??= old.CustomClientId;
+                    acc.PrivateServerLink ??= old.PrivateServerLink;
+                    acc.LastPlaceId ??= old.LastPlaceId;
+                    acc.LastJobId ??= old.LastJobId;
+                    acc.AvatarUrl ??= old.AvatarUrl;
+                    acc.Pid ??= old.Pid;
+                    if (old.Pid.HasValue) acc.Presence = old.Presence;
+                }
+                _payload.Accounts[idx] = acc;
+            }
             else _payload.Accounts.Add(acc);
             Save();
             return acc;

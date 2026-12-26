@@ -352,12 +352,75 @@ public sealed class MainForm : Form
             }
             case "openOfficialRobloxLogin":
                 return await OpenOfficialRobloxLoginAsync(ArgStr(args, 0, "Default"));
+            case "openRobloxSignup":
+                // Same window and capture as login; the user fills the form and passes verification
+                return await OpenOfficialRobloxLoginAsync(ArgStr(args, 0, "Default"), "https://www.roblox.com/CreateAccount",
+                    BuildSignupFillScript(ArgStr(args, 1), ArgStr(args, 2), ArgStr(args, 3)));
             case "updateAccount":
             {
                 var acc = JsonSerializer.Deserialize<RobloxAccount>(args[0].GetRawText(), JsonOpts)!;
                 var updated = _vault.UpsertAccount(acc);
                 BroadcastEvent("event:accounts-updated", _vault.GetAccounts());
                 return updated;
+            }
+            case "checkCookies":
+            {
+                int ok = 0, expired = 0, unknown = 0;
+                var ids = _vault.GetAccounts().Select(a => a.Id).ToList();
+                foreach (var id in ids)
+                {
+                    var target = _vault.GetAccountById(id);
+                    if (target == null) continue;
+                    var cookie = target.Cookie;
+                    var check = await RobloxApiService.ValidateCookieAsync(cookie);
+                    // Only 401 means dead cookie; network errors, 403 and 429 are inconclusive
+                    string? status = check.Valid ? "ok" : check.Error == "HTTP 401" ? "expired" : null;
+                    if (status == null) unknown++;
+                    else
+                    {
+                        // Re-read: account may have been edited or removed while waiting
+                        var current = _vault.GetAccountById(id);
+                        if (current != null && current.Cookie == cookie)
+                        {
+                            current.CookieStatus = status;
+                            _vault.UpsertAccount(current);
+                            BroadcastEvent("event:accounts-updated", _vault.GetAccounts());
+                        }
+                        if (check.Valid) ok++; else expired++;
+                    }
+                    await Task.Delay(300);
+                }
+                _logger.Log("info", "vault", $"Cookie check: {ok} ok, {expired} expired, {unknown} unknown");
+                return new { ok, expired, unknown };
+            }
+            case "copyCookie":
+            {
+                var acc = _vault.GetAccountById(ArgStr(args, 0));
+                if (acc == null || string.IsNullOrEmpty(acc.Cookie)) return false;
+                // Native dialog: the confirmation cannot be skipped by page script
+                var answer = MessageBox.Show(this,
+                    $"Copy the cookie for {acc.Username}?\n\nAnyone who has this cookie can take over the account without a password or 2FA. Never send it to anyone or paste it into a website.\n\nThe clipboard is cleared after 60 seconds.",
+                    "Copy Cookie", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2);
+                if (answer != DialogResult.Yes) return false;
+
+                var cookie = acc.Cookie;
+                var data = new DataObject();
+                data.SetText(cookie);
+                // Keep it out of Windows clipboard history and cloud sync
+                data.SetData("CanIncludeInClipboardHistory", new MemoryStream(new byte[4]));
+                data.SetData("CanUploadToCloudClipboard", new MemoryStream(new byte[4]));
+                Clipboard.SetDataObject(data, true);
+
+                var timer = new System.Windows.Forms.Timer { Interval = 60_000 };
+                timer.Tick += (_, _) =>
+                {
+                    timer.Dispose();
+                    try { if (Clipboard.GetText() == cookie) Clipboard.Clear(); }
+                    catch (System.Runtime.InteropServices.ExternalException) { }
+                };
+                timer.Start();
+                _logger.Log("warn", "vault", $"Cookie copied to clipboard: {acc.Username}");
+                return true;
             }
             case "removeAccount":
             {
@@ -461,6 +524,12 @@ public sealed class MainForm : Form
             }
             case "cancelWave": _launcher.CancelWave(); return null;
             case "closeAll": return _launcher.CloseAll();
+            case "closeSingle":
+            {
+                string accId = ArgStr(args, 0);
+                int pid = ArgInt(args, 1, 0);
+                return _launcher.CloseSingle(string.IsNullOrEmpty(accId) ? null : accId, pid > 0 ? pid : null);
+            }
             case "applyEcoTuning":
             {
                 var settings = _vault.GetSettings();
@@ -515,8 +584,26 @@ public sealed class MainForm : Form
             case "testDiscordWebhook": return await _remote.SendDiscordStatusAsync();
             case "getSystemMetrics":
             {
+                var osProcs = _native.ListRobloxProcesses();
+                var livePids = osProcs.Select(p => p.Pid).ToHashSet();
                 var accs = _vault.GetAccounts();
-                return _native.GetSystemMetrics(accs.Count(a => a.Presence == "in_game"), accs.Count(a => a.Sleeping == true));
+                bool changed = false;
+                foreach (var a in accs)
+                {
+                    if (a.Pid.HasValue && !livePids.Contains(a.Pid.Value))
+                    {
+                        a.Pid = null;
+                        a.Presence = "offline";
+                        a.Sleeping = false;
+                        changed = true;
+                    }
+                }
+                if (changed)
+                {
+                    _vault.Save();
+                    BroadcastEvent("event:accounts-updated", _vault.GetAccounts());
+                }
+                return _native.GetSystemMetrics(osProcs.Count, accs.Count(a => a.Sleeping == true));
             }
             case "getLogs": return _logger.GetAll();
             case "clearLogs": _logger.Clear(); return null;
@@ -524,7 +611,114 @@ public sealed class MainForm : Form
         }
     }
 
-    private Task<object> OpenOfficialRobloxLoginAsync(string team)
+    // Prefills the signup form. Verification and submit stay with the user.
+    private static string BuildSignupFillScript(string username, string password, string birthDate)
+    {
+        var data = JsonSerializer.Serialize(new { username, password, birthDate });
+        return """
+            (() => {
+              if (location.hostname !== 'www.roblox.com') return;
+              const data = __DATA__;
+              const fill = (el, value) => {
+                const proto = el.tagName === 'SELECT' ? HTMLSelectElement.prototype : HTMLInputElement.prototype;
+                Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, value);
+                for (const type of ['input', 'change', 'blur']) el.dispatchEvent(new Event(type, { bubbles: true }));
+              };
+              if (window.__rmpFilling) return;
+              window.__rmpFilling = true;
+              const all = css => Array.from(document.querySelectorAll(css));
+              const pending = {
+                username: () => document.getElementById('signup-username') || document.querySelector('input[autocomplete*="username"], input[name*="username" i]'),
+                password: () => document.getElementById('signup-password') || document.querySelector('input[type="password"]')
+              };
+              const values = { username: data.username, password: data.password };
+              const dates = {};
+              const date = /^(\d{4})-(\d{2})-(\d{2})$/.exec(data.birthDate);
+              if (date) {
+                const [year, month, day] = date.slice(1).map(Number);
+                const name = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'][month - 1];
+                const clean = s => String(s || '').trim().toLowerCase();
+                dates.Year = s => clean(s) === String(year);
+                dates.Month = s => clean(s).startsWith(name) || Number(clean(s)) === month;
+                dates.Day = s => Number(clean(s)) === day;
+              }
+              const press = el => {
+                el.focus();
+                el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true }));
+              };
+              // Newer signup form uses custom dropdowns, the older one native selects. One action per tick.
+              const fillDate = () => {
+                for (const [part, matches] of Object.entries(dates)) {
+                  const combo = document.querySelector('button[role="combobox"][aria-label="' + part + '"]');
+                  if (combo) {
+                    // Done once the button no longer shows its placeholder
+                    if (!combo.textContent.trim().startsWith(part)) { delete dates[part]; continue; }
+                    const menu = document.getElementById(combo.getAttribute('aria-controls'));
+                    const options = menu ? Array.from(menu.querySelectorAll('[role="option"], [data-radix-collection-item]')) : [];
+                    const option = options.find(o => matches(o.textContent));
+                    if (combo.getAttribute('aria-expanded') !== 'true') press(combo);
+                    else if (option) press(option);
+                    return;
+                  }
+                  const select = document.getElementById(part + 'Dropdown');
+                  if (!select) continue;
+                  const found = Array.from(select.options).find(o => matches(o.value) || matches(o.text));
+                  if (!found) continue;
+                  fill(select, found.value);
+                  delete dates[part];
+                }
+              };
+              // Gender is optional on the form, picked at random once
+              const gender = Math.random() < 0.5 ? 'Female' : 'Male';
+              let genderDone = false;
+              const pickGender = () => {
+                if (genderDone) return;
+                const button = document.getElementById(gender + 'Button') || all('button').find(b => (b.textContent || '').trim() === gender || b.title === gender);
+                if (!button) return;
+                button.click();
+                genderDone = true;
+              };
+              let tries = 0;
+              // Runs for 10 minutes because the password can appear on a later step
+              const timer = setInterval(() => {
+                for (const [key, locate] of Object.entries(pending)) {
+                  const el = locate();
+                  if (!el) continue;
+                  if (!el.value) fill(el, values[key]);
+                  delete pending[key];
+                }
+                fillDate();
+                // Waits for the birthday: the newer form ignores it before that
+                if (!Object.keys(dates).length) pickGender();
+                window.__rmpMissing = [...Object.keys(pending), ...Object.keys(dates).map(k => k.toLowerCase())];
+                if ((!window.__rmpMissing.length && genderDone) || ++tries > 1200) clearInterval(timer);
+              }, 500);
+            })()
+            """.Replace("__DATA__", data);
+    }
+
+    // When the birthday could not be filled, record the form's structure (never field values) for troubleshooting
+    private static async Task SaveSignupFormReportAsync(WebView2 wv)
+    {
+        if (wv.IsDisposed || wv.CoreWebView2 == null) return;
+        const string js = """
+            (() => {
+              const missing = window.__rmpMissing || [];
+              if (!missing.some(k => k === 'year' || k === 'month' || k === 'day')) return '';
+              const nodes = document.querySelectorAll('select, input, button, [role="combobox"], [role="listbox"], [aria-haspopup]');
+              return 'missing: ' + missing.join(',') + '\n' + Array.from(nodes).map(e => [e.tagName,
+                ...['id', 'name', 'type', 'role', 'aria-label', 'data-testid', 'class'].map(a => e.getAttribute(a) ? a + '=' + e.getAttribute(a) : ''),
+                e.tagName === 'INPUT' ? '' : (e.textContent || '').trim().slice(0, 60)].filter(Boolean).join(' | ')).join('\n');
+            })()
+            """;
+        var report = JsonSerializer.Deserialize<string>(await wv.CoreWebView2.ExecuteScriptAsync(js));
+        if (string.IsNullOrEmpty(report)) return;
+        var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "RoMultiProOpen");
+        Directory.CreateDirectory(dir);
+        File.WriteAllText(Path.Combine(dir, "signup-form.txt"), report);
+    }
+
+    private Task<object> OpenOfficialRobloxLoginAsync(string team, string startUrl = "https://www.roblox.com/login", string? fillScript = null)
     {
         var tcs = new TaskCompletionSource<object>();
         var loginForm = new Form
@@ -627,7 +821,20 @@ public sealed class MainForm : Form
             pollTimer = new System.Windows.Forms.Timer { Interval = 1500 };
             pollTimer.Tick += async (_, _) => await TryCompleteLoginAsync();
             pollTimer.Start();
-            wv.CoreWebView2.Navigate("https://www.roblox.com/login");
+            if (fillScript != null)
+            {
+                wv.CoreWebView2.NavigationCompleted += async (_, _) =>
+                {
+                    try
+                    {
+                        await wv.CoreWebView2.ExecuteScriptAsync(fillScript);
+                        await Task.Delay(12000);
+                        await SaveSignupFormReportAsync(wv);
+                    }
+                    catch { }
+                };
+            }
+            wv.CoreWebView2.Navigate(startUrl);
         };
 
         loginForm.FormClosed += (_, _) =>

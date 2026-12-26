@@ -38,6 +38,7 @@ export interface RobloxAccount {
   lastErrorCode?: number;
   lastHeartbeatAt?: number;
   addedAt: number;
+  cookieStatus?: 'ok' | 'expired';
 }
 
 export type PrivateServerSplitMode = 'balanced' | 'max_per_server' | 'one_to_one';
@@ -228,6 +229,9 @@ export interface RoMultiBridge {
   openOfficialRobloxLogin: (team?: string) => Promise<{ ok: boolean; account?: RobloxAccount; error?: string }>;
   updateAccount: (account: RobloxAccount) => Promise<RobloxAccount>;
   removeAccount: (id: string) => Promise<boolean>;
+  copyCookie: (id: string) => Promise<boolean>;
+  openRobloxSignup: (team: string, username: string, password: string, birthDate: string) => Promise<{ ok: boolean; account?: RobloxAccount; error?: string }>;
+  checkCookies: () => Promise<{ ok: number; expired: number; unknown: number }>;
 
   exportRmpVault: (password: string) => Promise<{ ok: boolean; filePath?: string; error?: string }>;
   importRmpVault: (password: string, merge?: boolean) => Promise<{ ok: boolean; importedAccounts?: number; error?: string }>;
@@ -265,6 +269,7 @@ export interface RoMultiBridge {
   launchWave: (accountIds: string[], config: LaunchWaveConfig) => Promise<{ ok: boolean; error?: string }>;
   cancelWave: () => Promise<void>;
   closeAll: () => Promise<number>;
+  closeSingle: (accountId: string, pid?: number) => Promise<boolean>;
 
   applyEcoTuning: (smartPeekAccountId?: string) => Promise<void>;
   tileWindows: (mode: 'grid' | 'mini' | 'stack_behind_first') => Promise<void>;

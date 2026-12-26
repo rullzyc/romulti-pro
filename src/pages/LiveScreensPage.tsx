@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Monitor, RefreshCw, RotateCcw, Maximize2, PauseCircle } from 'lucide-react';
+import { Monitor, RefreshCw, RotateCcw, Maximize2, PauseCircle, X } from 'lucide-react';
 import { getRoMultiClient } from '../services/romultiClient';
 import { LiveScreenFrame } from '../types/romulti';
 
@@ -174,6 +174,14 @@ export const LiveScreensPage: React.FC = () => {
                       onClick={() => void api.focusAccountWindow(frame.pid)}
                     >
                       <Maximize2 size={11} />
+                    </button>
+                    <button
+                      className="btn btn-danger btn-sm"
+                      style={{ padding: '2px 6px' }}
+                      title="Close This Roblox"
+                      onClick={() => void api.closeSingle(frame.accountId, frame.pid).then(() => refreshFrames())}
+                    >
+                      <X size={11} />
                     </button>
                   </div>
                 </div>

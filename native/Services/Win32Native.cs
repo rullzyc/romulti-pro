@@ -152,6 +152,22 @@ public sealed class Win32Native
         return count;
     }
 
+    public bool CloseProcessByPid(int pid, LoggerService logger)
+    {
+        try
+        {
+            var p = Process.GetProcessById(pid);
+            p.Kill(true);
+            logger.Log("info", "launcher", $"Closed Roblox process PID={pid}");
+            return true;
+        }
+        catch (Exception ex)
+        {
+            logger.Log("warn", "launcher", $"Could not close PID={pid}: {ex.Message}");
+            return false;
+        }
+    }
+
     public List<RunningRobloxProc> ListRobloxProcesses()
     {
         var list = new List<RunningRobloxProc>();

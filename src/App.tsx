@@ -198,36 +198,43 @@ export const App: React.FC = () => {
 
         <nav className="nav-list">
           {navItems.map((item) => (
-            <button
-              key={item.id}
-              className={`nav-item ${tab === item.id ? 'active' : ''}`}
-              onClick={() => setTab(item.id)}
-            >
-              {item.icon}
-              <span>{item.label}</span>
-            </button>
+            <React.Fragment key={item.id}>
+              {item.id === 'dashboard' && <div className="nav-section">Overview</div>}
+              {item.id === 'accounts' && <div className="nav-section">Manage</div>}
+              {item.id === 'eco' && <div className="nav-section">Automation</div>}
+              {item.id === 'remote' && <div className="nav-section">System</div>}
+              <button
+                className={`nav-item ${tab === item.id ? 'active' : ''}`}
+                onClick={() => setTab(item.id)}
+              >
+                {item.icon}
+                <span>{item.label}</span>
+              </button>
+            </React.Fragment>
           ))}
         </nav>
 
-        <button className="btn btn-danger" onClick={() => void api.closeAll()}>
+        <button className="btn btn-danger" onClick={() => {
+          if (window.confirm('Close all Roblox instances?')) void api.closeAll();
+        }}>
           <Power size={15} /> {t.close_all}
         </button>
       </aside>
 
       <main className="main-area">
         <header className="topbar">
-          <div style={{ fontWeight: 700, fontSize: 15 }}>
+          <h1 className="page-title">
             {navItems.find((n) => n.id === tab)?.label}
-          </div>
+          </h1>
           <div className="topbar-metrics">
             <span>
-              ACTIVE: <b>{metrics.activeInstances}</b>
+              Active <b>{metrics.activeInstances}</b>
             </span>
             <span>
-              CPU: <b>{metrics.cpuUsagePercent}%</b>
+              CPU <b>{metrics.cpuUsagePercent}%</b>
             </span>
             <span>
-              RAM: <b>{metrics.usedRamGb}/{metrics.totalRamGb} GB</b>
+              RAM <b>{metrics.usedRamGb}/{metrics.totalRamGb} GB</b>
             </span>
             <span className="pill pill-gold">{settings.eco.activeMode.toUpperCase()}</span>
           </div>

@@ -22,6 +22,7 @@ public sealed class RobloxAccount
     public bool? Sleeping { get; set; }
     public long? LastHeartbeat { get; set; }
     public long AddedAt { get; set; }
+    public string? CookieStatus { get; set; } // "ok" | "expired"
 }
 
 public sealed class ProxyEndpoint
